@@ -6,7 +6,7 @@ Custom firmware for the **M-VAVE FM-1** pocket synthesizer, version 1.0 ([releas
 tested on the host and in the browser emulator, and running on a real FM-1 (peak audio load ~45 % with chord
 memory, the arp and every effect). The full description: [docs/SPEC.md](docs/SPEC.md).
 
-**Try it in your browser:** [the Solinaesque emulator](https://claude.ai/artifact/WCVpiLY9EdZ8CQbnQFZoNs): press
+**Try it in your browser:** [the Solinaesque emulator](https://rev3rend.github.io/solinaesque/webapp/emu/): press
 *Switch on*, then play the keys (or your computer keyboard: <kbd>Z</kbd>–<kbd>/</kbd> and <kbd>Q</kbd>–<kbd>P</kbd>).
 
 **Install it on your FM-1:** [the web installer](https://rev3rend.github.io/solinaesque/webapp/installer/) (Chrome or
