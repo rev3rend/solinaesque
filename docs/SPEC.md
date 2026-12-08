@@ -106,7 +106,11 @@ the panel of a 1970s string machine. Every screen is drawn lazily (a signature p
 - **Effects, in order:** ensemble (multi-tap modulated short delay modelling the three-phase BBD chorus; type on
   ALGORITHM, depth and rate on FX 1) → flanger (short delay with feedback, amount and rate) → stereo delay (time
   10 ms..1 s, or tempo divisions when the arp is synced; feedback 0..95 %; mix 0..100 %; tone: a low-pass in the
-  feedback path). The delay uses about 176 KB of pool for 1 s stereo; the ensemble and flanger a few KB.
+  feedback path). The delay uses about 176 KB of pool for 1 s stereo; the ensemble and flanger a few KB. Its lines
+  hold 16-bit samples at a quarter of the level (+-131 068 of headroom, above the +-65 535 a resonant chord reaches),
+  and what goes into them passes a ~10 Hz DC blocker: the tone filter passes 0 Hz at full strength, so without it DC
+  (from clipping an asymmetric wave) built up repeat on repeat at high FEEDBACK until a line sat against one rail,
+  heard as noise growing out of control (fixed after v1.0).
 - **Level:** a soft limiter on the output so full chords at full registers do not clip.
 - **Ceiling:** the number of sounding notes is limited by the audio ISR budget (measured; the target is at least 32
   notes × 3 registers, the oldest releasing notes are dropped first). At most 48 notes are rendered per block (held

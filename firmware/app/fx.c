@@ -57,6 +57,12 @@ static const float FX_SIN[257] = {
 #define ENS_LEN 2048u            /* the ensemble line: 46 ms, the deepest sweep needs ~16 ms */
 #define FLG_LEN 256u             /* the flanger lines: 5.8 ms */
 #define DLY_LEN 45056u           /* the delay lines: 1.02 s */
+#define DLY_IN 0.25f             /* the lines hold a quarter of the level (16-bit samples, +-131 068 of headroom: a
+                                  * resonant chord reaches +-65 535 into the effects, and a plain 16-bit line clipped
+                                  * it, noise and DC from clipping an asymmetric wave); DLY_OUT brings it back */
+#define DLY_OUT 4.0f
+#define DLY_DC 0.00142f          /* the DC taken off what goes into a line: a slow mean (2 pi 10 / FS: ~10 Hz), its
+                                  * input less that mean is a one-pole high-pass */
 
 static float ens_buf[ENS_LEN] __attribute__((section(".pool")));
 static float flg_buf[2][FLG_LEN] __attribute__((section(".pool")));
@@ -93,7 +99,8 @@ static struct {
     uint32_t flg_w, flg_ph;
     uint32_t dly_w;
     float dly_cur;               /* the delay time now (samples), gliding to fxp.dly_len */
-    float dly_lp[2];             /* the tone filter in each feedback loop */
+    float dly_lp[2];             /* the tone filter in each feedback loop (in the lines' units: x DLY_OUT is the level) */
+    float dly_dc[2];             /* the DC going into each line (a slow mean, taken off what is written) */
     uint32_t dly_on;             /* the last block had DLY MIX above 0 (turning it on starts at the set time) */
     int32_t dly_len_ext;         /* DLY SYNC under MIDI clock: the time from its tempo (0: fxp.dly_len) */
     uint16_t rv_pos[RV_N], rv_appos[2];
@@ -229,13 +236,16 @@ static FM1_FPU __attribute__((noinline)) void fx_block(const int32_t *in, int32_
                     w = 0;
             }
             fxs.dly_quiet = fxs.dly_quiet > n ? fxs.dly_quiet - n : 0u;
-            fxs.dly_lp[0] = fxs.dly_lp[1] = 0.0f;
+            fxs.dly_lp[0] = fxs.dly_lp[1] = fxs.dly_dc[0] = fxs.dly_dc[1] = 0.0f;
             fxs.dly_cur = (float)len;            /* (no glide in from an old time: it starts where it is set) */
             fxs.dly_on = 0;
         } else if (mixp > 0) {
-            const float fb = (float)fxp.dly_fb * (0.01f / 128.0f), mix = (float)mixp * (0.01f / 128.0f);
+            /* in the lines' units (a quarter of the level): what comes in x DLY_IN, the echo x DLY_OUT, folded into the
+             * constants so the loop has no more to do than before */
+            const float fb = (float)fxp.dly_fb * (0.01f / 128.0f), mix = (float)mixp * (DLY_OUT * 0.01f / 128.0f);
             const float t = (float)fxp.dly_tone * (0.01f / 128.0f), c = 0.05f + 0.95f * t * t;
-            float cur = fxs.dly_cur, lpl = fxs.dly_lp[0], lpr = fxs.dly_lp[1];
+            const float qin = pp ? 0.5f * DLY_IN : DLY_IN;
+            float cur = fxs.dly_cur, lpl = fxs.dly_lp[0], lpr = fxs.dly_lp[1], dcl = fxs.dly_dc[0], dcr = fxs.dly_dc[1];
             const float target = (float)len;
             if (!fxs.dly_on)                     /* just turned on: no glide from the time it had while off */
                 cur = target;
@@ -252,9 +262,15 @@ static FM1_FPU __attribute__((noinline)) void fx_block(const int32_t *in, int32_
                 yr = (float)dly_buf[1][a] * (1.0f - fr) + (float)dly_buf[1][b] * fr;
                 lpl += (yl - lpl) * c;
                 lpr += (yr - lpr) * c;
-                v = pp ? 0.5f * (l[i] + r[i]) + fb * lpr : l[i] + fb * lpl;
+                /* into the lines without DC (the dry sound keeps its own): the tone filter passes 0 Hz at full
+                 * strength, so at FEEDBACK 95 % DC grew ~20 x, repeat on repeat, until a line sat against one rail */
+                v = pp ? qin * (l[i] + r[i]) + fb * lpr : qin * l[i] + fb * lpl;
+                dcl += (v - dcl) * DLY_DC;
+                v -= dcl;
                 dly_buf[0][w] = (int16_t)(v > 32767.0f ? 32767.0f : v < -32767.0f ? -32767.0f : v);
-                v = pp ? fb * lpl : r[i] + fb * lpr;
+                v = pp ? fb * lpl : qin * r[i] + fb * lpr;
+                dcr += (v - dcr) * DLY_DC;
+                v -= dcr;
                 dly_buf[1][w] = (int16_t)(v > 32767.0f ? 32767.0f : v < -32767.0f ? -32767.0f : v);
                 l[i] += mix * lpl;
                 r[i] += mix * lpr;
@@ -263,19 +279,22 @@ static FM1_FPU __attribute__((noinline)) void fx_block(const int32_t *in, int32_
             }
             fxs.dly_cur = cur;
             fxs.dly_on = 1;
-            fxs.dly_lp[0] = lpl > -0.5f && lpl < 0.5f ? 0.0f : lpl;   /* (a tail far below one LSB: exact 0) */
-            fxs.dly_lp[1] = lpr > -0.5f && lpr < 0.5f ? 0.0f : lpr;
+            /* a tail far below one LSB of the level (a quarter of one in the lines): exact 0 */
+            fxs.dly_lp[0] = lpl > -0.125f && lpl < 0.125f ? 0.0f : lpl;
+            fxs.dly_lp[1] = lpr > -0.125f && lpr < 0.125f ? 0.0f : lpr;
+            fxs.dly_dc[0] = dcl > -0.125f && dcl < 0.125f ? 0.0f : dcl;
+            fxs.dly_dc[1] = dcr > -0.125f && dcr < 0.125f ? 0.0f : dcr;
         } else {                                 /* off: keep the lines current (no feedback), so turning it on
                                                   * starts clean */
             for (i = 0; i < n; i++) {
-                float vl = l[i], vr = r[i];
+                float vl = l[i] * DLY_IN, vr = r[i] * DLY_IN;
                 dly_buf[0][w] = (int16_t)(vl > 32767.0f ? 32767.0f : vl < -32767.0f ? -32767.0f : vl);
                 dly_buf[1][w] = (int16_t)(vr > 32767.0f ? 32767.0f : vr < -32767.0f ? -32767.0f : vr);
                 if (++w >= DLY_LEN)
                     w = 0;
             }
             fxs.dly_cur = (float)len;
-            fxs.dly_lp[0] = fxs.dly_lp[1] = 0.0f;
+            fxs.dly_lp[0] = fxs.dly_lp[1] = fxs.dly_dc[0] = fxs.dly_dc[1] = 0.0f;
             fxs.dly_on = 0;
         }
         fxs.dly_w = w;
@@ -339,4 +358,5 @@ static void fx_reset(void)                       /* the ISR, on app_audio_stop: 
     fxs.rv_quiet = RV_LONGEST + 512u;            /* (every line and diffuser overwritten with zeros, then off) */
     fxs.rv_tail = 0;
     fxs.rv_lp[0] = fxs.rv_lp[1] = fxs.rv_lp[2] = fxs.rv_lp[3] = 0.0f;
+    fxs.dly_dc[0] = fxs.dly_dc[1] = 0.0f;
 }

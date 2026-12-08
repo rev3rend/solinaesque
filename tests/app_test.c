@@ -1394,6 +1394,65 @@ static void sound(void)
         silence();
     }
 
+    /* the delay's headroom and DC (fx_block driven directly): a resonant chord reaches +-65535 into the effects, which
+     * a line of plain 16-bit samples clipped (noise, and DC from clipping an asymmetric wave); and DC passes the tone
+     * filter at full strength each repeat, so at high FEEDBACK it built up until the line sat against one rail */
+    {
+        static int32_t in[CTL], ol[CTL], orr[CTL];
+        typeof(fxp) keep = fxp;
+        uint32_t b, j, t = 0;
+        int32_t wpk = 0;
+        double sum;
+        memset(&fxs, 0, sizeof fxs);
+        memset(dly_buf, 0, sizeof dly_buf);
+        fxp.ens_type = 0, fxp.flg_amt = 0, fxp.rv_mix = 0, fxp.dly_mode = 0, fxp.dly_sync_f24 = 0;
+        fxp.dly_len = 4410, fxp.dly_fb = 0, fxp.dly_mix = 100 * 128, fxp.dly_tone = 100 * 128;
+        for (b = 0; b < FS / CTL; b++) {                 /* 1 s of a 441 Hz sine at 60 000: the echo, wet = out - in */
+            for (j = 0; j < CTL; j++, t++)
+                in[j] = (int32_t)(60000.0 * sin(2.0 * M_PI * 441.0 * t / FS));
+            fx_block(in, ol, orr, CTL);
+            if (b > 4410u / CTL + 8u)
+                for (j = 0; j < CTL; j++) {
+                    int32_t w = ol[j] - in[j];
+                    wpk = w > wpk ? w : -w > wpk ? -w : wpk;
+                }
+        }
+        printf("  (a 60 000 sine through the delay: the echo's peak %d)\n", wpk);
+        check("delay: a full-level signal (60 000) echoes unclipped (peak within 3 %)", wpk > 58200 && wpk < 61800);
+
+        memset(&fxs, 0, sizeof fxs);                     /* DC in, FEEDBACK 95: it must not build up */
+        memset(dly_buf, 0, sizeof dly_buf);
+        fxp.dly_fb = 95 * 128;
+        for (j = 0; j < CTL; j++)
+            in[j] = 8000;
+        for (b = 0, sum = 0; b < 10u * FS / CTL; b++) {
+            fx_block(in, ol, orr, CTL);
+            if (b >= 9u * FS / CTL)
+                for (j = 0; j < CTL; j++)
+                    sum += ol[j];
+        }
+        printf("  (DC 8000 in, FEEDBACK 95 %%, after 9 s: the output's mean %.0f, the dry 8000 alone)\n", sum / FS);
+        check("delay: DC in does not build up at FEEDBACK 95 % (after 9 s only the dry DC, none in the echoes)",
+              fabs(sum / FS - 8000.0) < 100.0);
+
+        memset(&fxs, 0, sizeof fxs);                     /* DC already in the line (from clipping in it): it dies */
+        for (j = 0; j < DLY_LEN; j++)
+            dly_buf[0][j] = dly_buf[1][j] = 2500;
+        for (j = 0; j < CTL; j++)
+            in[j] = 0;
+        for (b = 0, sum = 0; b < 3u * FS / 2u / CTL; b++) {
+            fx_block(in, ol, orr, CTL);
+            if (b >= FS / CTL)
+                for (j = 0; j < CTL; j++)
+                    sum += ol[j];
+        }
+        printf("  (DC in the line, FEEDBACK 95 %%, silence in: the output's mean from 1 s to 1.5 s %.0f)\n", sum / (FS / 2));
+        check("delay: DC in the line dies away at FEEDBACK 95 % (mean under 50 after 1 s)", fabs(sum / (FS / 2)) < 50.0);
+        memset(&fxs, 0, sizeof fxs);
+        memset(dly_buf, 0, sizeof dly_buf);
+        fxp = keep;
+    }
+
     /* the LFO: vibrato (depth in the audio, rate), its fade-in, PWM; MIDI: pitch bend, the mod wheel, resets, the CC map */
     {
         int32_t cmin = 0, cmax = 0, last = 0, flips = 0;
