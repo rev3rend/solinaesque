@@ -87,7 +87,9 @@ the panel of a 1970s string machine. Every screen is drawn lazily (a signature p
   from 50 % to 10 % (99), shown as SAW, SAW+SQR, SQUARE, PULSE nn%. The square and pulse are two band-limited saws
   a width apart (no DC at any width); the LFO's PWM depth comes on top in milestone 4.
 - **Key gates:** each note has a short gate ramp of a few ms on and off so keys never click; the shared envelope
-  does the shaping.
+  does the shaping. A note let go keeps its gate open ~40 ms while other keys are held (the original's gate
+  capacitors): a chord let go over a few ms, as hands do, fades whole through the shared release instead of leaving
+  only its last note; a note let go while others stay held past that closes as before. Not while the arp runs.
 - **Shared filter:** one resonant low-pass (state-variable, 12 dB/oct) on the summed notes: cutoff 20 Hz..16 kHz,
   resonance 0..100 %, envelope amount −100..+100 %, key tracking 0..100 % (from the highest sounding note).
   Zero-delay-feedback (trapezoidal) form, in float on the FPU, coefficients once per 32-sample block. ENV AMOUNT

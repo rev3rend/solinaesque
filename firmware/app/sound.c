@@ -21,6 +21,9 @@
 #define CAP_MIN 8u               /* the load shedding (snd_shed) never goes below this many */
 #define GATE_ONE 1024            /* a key gate fully open */
 #define GATE_STEP 256            /* per block (32 frames): 4 blocks, ~2.9 ms, from shut to open */
+#define HANG_BLOCKS 55u          /* the Solina's gate capacitors: a note let go keeps its gate open ~40 ms (55 blocks)
+                                  * while other keys are held, so a chord let go over a few ms, as hands do, fades whole
+                                  * through the shared release instead of leaving its last note alone */
 #define ENV_ONE (1 << 24)        /* the envelope's full level, Q24 */
 #define REG_AMP 5000             /* one register at 100 %, Q15 peak (before VOLUME and MASTER): F1 CLASSIC's single
                                   * note ~ -18 dBFS at the default VOLUME, a big chord into the soft knee */
@@ -179,6 +182,8 @@ static struct {
     uint32_t latch[4];           /* HOLD: notes kept after their keys went up */
     uint32_t sus[4];             /* the sustain pedal's notes */
     uint32_t klatch[4];          /* HOLD's notes from the panel keys (what MIDI out keeps on) */
+    uint32_t hang[4];            /* notes let go less than HANG_BLOCKS ago while others were held: their gates open */
+    uint8_t hang_n[128];         /* each one's blocks left */
     volatile uint32_t raw_pub[4];    /* ISR -> main loop: keys and MIDI notes down, before the chord (REC) */
     uint32_t prev_gated[4];      /* last block's gated set (new notes trigger the envelope) */
     uint32_t prev_input;         /* last block's: any key or MIDI note down (HOLD replaces the latched set) */
@@ -526,6 +531,7 @@ static void app_audio(int32_t *out, uint32_t n)
         bits_clear(vox.voiced);
         bits_clear(vox.open);
         bits_clear(vox.prev_gated);
+        bits_clear(vox.hang);
         vox.pedal = 0;
         bits_clear(vox.klatch);
         arp.note = -1;
@@ -601,11 +607,19 @@ static void app_audio(int32_t *out, uint32_t n)
     }
     seq_out(want);
     for (w = 0; w < 4u; w++) {
+        uint32_t up;
         vox.gated_pub[w] = gated[w] | sound[w];
         gated[w] = sound[w];
         any |= gated[w];
         fresh |= gated[w] & ~vox.prev_gated[w];
+        up = seqp.on ? 0u : vox.prev_gated[w] & ~gated[w];   /* (the arp's steps keep their own gate) */
         vox.prev_gated[w] = gated[w];
+        vox.hang[w] = (vox.hang[w] | up) & ~gated[w];    /* (down again: held, not hanging) */
+        while (up) {                                     /* let go this block: the window starts */
+            uint32_t b = (uint32_t)__builtin_ctz(up);
+            up &= up - 1u;
+            vox.hang_n[(w << 5) + b] = (uint8_t)HANG_BLOCKS;
+        }
     }
 
     e0 = vox.env;
@@ -614,11 +628,20 @@ static void app_audio(int32_t *out, uint32_t n)
     lfo_block(incm, rrm, &pw);
     de = (e1 - e0) >> 5;                         /* / CTL as a shift: a signed "/ 32" compiles to a hardware divide;
                                                   * the floor ends a falling block <= 31 / 2^24 low: inaudible */
-    /* while keys are down their gates follow them; when the last goes up, the notes it leaves keep sounding through
-     * the shared release, and close when the envelope ends */
+    /* while keys are down their gates follow them (a note let go hangs open HANG_BLOCKS); when the last goes up, the
+     * notes it leaves, hanging ones included, keep sounding through the shared release, and close when it ends */
     for (w = 0; w < 4u; w++) {
-        if (any)
-            vox.voiced[w] = gated[w];
+        uint32_t h = vox.hang[w];
+        while (h) {                                      /* the windows count down (a few notes at most) */
+            uint32_t b = (uint32_t)__builtin_ctz(h), note = (w << 5) + b;
+            h &= h - 1u;
+            if (!any || vox.hang_n[note] <= 1u)          /* (all up: the release took them, or it is over) */
+                bit_set(vox.hang, note, 0);
+            else
+                vox.hang_n[note]--;
+        }
+        if (any)                                         /* the hanging notes too: if the last key goes up while */
+            vox.voiced[w] = gated[w] | vox.hang[w];      /* they hang, the release keeps them with it */
         else if (vox.stage == ENV_IDLE)
             vox.voiced[w] = 0;
         target[w] = vox.voiced[w];

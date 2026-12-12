@@ -860,6 +860,33 @@ static void sound(void)
     host_render(buf, ONE_S);
     check("release: ends in exact silence", peak(buf + 2u * (ONE_S - 1024u), 1024) == 0 && vox.stage == ENV_IDLE);
     silence();
+    {   /* the Solina's gate capacitors: a chord let go over a few ms fades whole through the shared release; a note
+         * let go while others are held past the window closes (a melody over a held note) */
+        uint32_t kb = snd.key_base, c0 = kb, c4 = kb + 4u, c7 = kb + 7u;
+#define VOICED(n) ((vox.voiced[(n) >> 5] >> ((n) & 31u)) & 1u)
+        voice(0, 100, 0, 0, 70);
+        fm1_in.notes = 1u | 1u << 4 | 1u << 7;
+        host_render(buf, 4096);
+        fm1_in.notes = 1u << 7;                          /* two keys up ... */
+        host_render(buf, 448);                           /* ... the last ~10 ms later */
+        fm1_in.notes = 0;
+        host_render(buf, 1024);
+        check("chord let go over 10 ms: all three notes fade together in the release",
+              VOICED(c0) && VOICED(c4) && VOICED(c7) && vox.stage != ENV_IDLE);
+        silence();
+        fm1_in.notes = 1u | 1u << 4 | 1u << 7;
+        host_render(buf, 4096);
+        fm1_in.notes = 1u << 7;
+        host_render(buf, 448);
+        check("a key let go while another is held: its gate stays open a moment (within 40 ms)", VOICED(c0) && VOICED(c4));
+        host_render(buf, 8832);                          /* ~200 ms more, the last key held */
+        check("... and closes past it (a melody over a held note)", !VOICED(c0) && !VOICED(c4) && VOICED(c7));
+        fm1_in.notes = 0;
+        host_render(buf, 1024);
+        check("the last key let go 200 ms after the others: it alone fades", !VOICED(c0) && !VOICED(c4) && VOICED(c7));
+#undef VOICED
+        silence();
+    }
     {   /* the time a release shows is the time it takes: sounding at a quarter of it, gone by 1.5x */
         uint32_t ms = pv_ms(K_REL, 70), q = ms * (FS / 1000u) / 4u / CTL * CTL;
         voice(0, 100, 0, 0, 70);
@@ -1606,7 +1633,9 @@ static void sound(void)
     host_render(buf, 256);
     check("cap 8, 10 held: 8 rendered, the 2 highest wait silent",
           vox.sounding_pub == 8u && vox.gate[53 + 7] == GATE_ONE && vox.gate[53 + 8] == 0 && vox.gate[53 + 9] == 0);
-    fm1_in.notes &= ~1u;                                /* key 0 up: releasing, past the cap behind 8 held */
+    fm1_in.notes &= ~1u;                                /* key 0 up: it hangs HANG_BLOCKS (a chord let go together */
+    host_render(buf, (HANG_BLOCKS - 1u) * CTL);         /* fades whole), then releases, past the cap behind 8 held */
+    check("cap 8: a key let go hangs its window first (still rendered)", vox.gate[53] == GATE_ONE && vox.gate[53 + 8] == 0);
     host_render(buf, CTL);
     check("cap 8: a releasing note gives way to the held ones", vox.gate[53] == 0 && vox.sounding_pub == 8u &&
                                                                 vox.gate[53 + 8] == GATE_STEP);
