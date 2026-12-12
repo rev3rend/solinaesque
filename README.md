@@ -2,7 +2,7 @@
 
 A paraphonic divide-down string machine with 16'/8'/4' registers, a shared filter and envelope, ensemble chorus, flanger, delay, arpeggiator and chord memory.
 
-Custom firmware for the **M-VAVE FM-1** pocket synthesizer, version 1.1 ([release](https://github.com/rev3rend/solinaesque/releases/latest)). Every feature of the spec is built,
+Custom firmware for the **M-VAVE FM-1** pocket synthesizer, version 1.2 ([release](https://github.com/rev3rend/solinaesque/releases/latest)). Every feature of the spec is built,
 tested on the host and in the browser emulator, and running on a real FM-1 (peak audio load ~45 % with chord
 memory, the arp and every effect). The full description: [docs/SPEC.md](docs/SPEC.md).
 
