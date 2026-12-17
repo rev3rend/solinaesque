@@ -8,7 +8,7 @@
 /* ------------------------------------------------------------ parameters --- */
 /* a parameter's kind: how its stored int8 reads on the screen and what it means to the engine */
 enum { K_PCT, K_BIP, K_ATK, K_DEC, K_REL, K_HZ, K_CUT, K_DLY, K_MS, K_SHAPE, K_TRIG, K_TUNE, K_CH, K_ARPM, K_ARPR,
-       K_OCT, K_VELM, K_ATM, K_ONOFF, K_DMODE, K_DSYNC };
+       K_OCT, K_VELM, K_ATM, K_ROUTE, K_DMODE, K_DSYNC, K_ONOFF };
 
 typedef struct {
     const char *name;
@@ -52,17 +52,28 @@ static const param_t GP[NG] = {
 };
 
 /* pages: four parameters each, KNOB 1..4 top to bottom; 0..5 the sound's, 6..7 the settings' */
-/* the MIDI settings on GLOBAL 2 (GLO pressed again): kept at the end of the settings record (set.g2: append only) */
-enum { G2_VEL, G2_AT, G2_ATD, G2_CCOUT, NG2 };
+/* the MIDI and output settings on GLOBAL 2 (GLO pressed again): kept at the end of the settings record (set.g2:
+ * append only). Row 4 was CC OUT (on / off) up to settings version 2; the panel's CCs now always go out, and since
+ * version 3 the slot holds OUTPUT (a version 2 record's value there is CC OUT's: data_load sets OUTPUT's default) */
+enum { G2_VEL, G2_AT, G2_ATD, G2_OUT, NG2 };
+enum { OUT_INTERNAL, OUT_USB, OUT_BOTH };        /* G2_OUT: where the sound goes (as Blue Vocoder's OUTPUT) */
 static const param_t GP2[NG2] = {
     {"VELOCITY", K_VELM, 0, 3, 0, 1},  {"AFTERTOUCH", K_ATM, 0, 3, 0, 1}, {"AT DEPTH", K_PCT, 0, 100, 50, 1},
-    {"CC OUT", K_ONOFF, 0, 1, 1, 1},
+    {"OUTPUT", K_ROUTE, 0, 2, OUT_BOTH, 1},
+};
+/* GLOBAL 3 (GLO a third time): the screen as audio on the USB input's channels 3-4 (scrout.c), off by default: the
+ * channels carry full-scale data a speaker must never get. Kept after g2 in the settings record (set.g3: append only;
+ * an older, shorter record leaves it off) */
+enum { G3_SCR, NG3 };
+static const param_t GP3[NG3] = {
+    {"SCREEN OUT", K_ONOFF, 0, 1, 0, 1},
 };
 
-enum { PG_STR, PG_FLT, PG_ENV, PG_LFO, PG_FX1, PG_FX2, PG_FX3, PG_ARP, PG_GLO, PG_MIDI, NPAGES, PG_HOME = NPAGES };
+enum { PG_STR, PG_FLT, PG_ENV, PG_LFO, PG_FX1, PG_FX2, PG_FX3, PG_ARP, PG_GLO, PG_MIDI, PG_GLO3, NPAGES,
+       PG_HOME = NPAGES };
 static const char *const PAGE_NAME[NPAGES] = {"STRINGS", "FILTER", "ENVELOPE", "LFO", "FX 1", "FX 2", "FX 3", "ARP",
                                               "GLOBAL",
-                                              "GLOBAL 2"};
+                                              "GLOBAL 2", "GLOBAL 3"};
 
 /* the sound pages' rows: their parameters (-1 would be an empty row) */
 static const int8_t PAGE_P[PG_ARP][4] = {
@@ -201,8 +212,13 @@ static void pv_text_f(char *b, unsigned max, const param_t *p, int32_t x, uint32
         str_cpy(b, N[x & 3], max);
         return;
     }
-    case K_ONOFF: str_cpy(b, x ? "ON" : "OFF", max); return;
+    case K_ROUTE: {
+        static const char *const N[3] = {"INTERNAL", "USB", "BOTH"};
+        str_cpy(b, N[x < 0 ? 0 : x > 2 ? 2 : x], max);
+        return;
+    }
     case K_DMODE: str_cpy(b, x ? "PING-PONG" : "STEREO", max); return;
+    case K_ONOFF: str_cpy(b, x ? "ON" : "OFF", max); return;
     case K_DSYNC: {
         static const char *const N[10] = {"FREE", "1/2", "1/4.", "1/4", "1/4T", "1/8.", "1/8", "1/8T", "1/16.", "1/16"};
         str_cpy(b, N[x < 0 ? 0 : x > 9 ? 9 : x], max);
@@ -372,7 +388,9 @@ static struct {
     uint8_t bpm;                 /* the arp's internal tempo, 40 .. 240 */
     uint8_t chord_n[NCHORDS];    /* notes in each stored chord (0: none) */
     int8_t chord[NCHORDS][CHORD_MAX];   /* semitones above the chord's lowest note */
-    int8_t g2[NG2];              /* (version 2, appended) GLOBAL 2: velocity, aftertouch, its depth, CC out */
+    int8_t g2[NG2];              /* (version 2, appended) GLOBAL 2: velocity, aftertouch, its depth, OUTPUT (v3; v2:
+                                  * CC OUT) */
+    int8_t g3[NG3];              /* (appended) GLOBAL 3: SCREEN OUT */
 } set;
 
 static void settings_init(void)
@@ -385,6 +403,8 @@ static void settings_init(void)
     set.bpm = 120;
     for (i = 0; i < NG2; i++)
         set.g2[i] = GP2[i].def;
+    for (i = 0; i < NG3; i++)
+        set.g3[i] = GP3[i].def;
 }
 
 static void settings_check(void)
@@ -394,6 +414,8 @@ static void settings_check(void)
         set.g[i] = clamp8(set.g[i], &GP[i]);
     for (i = 0; i < NG2; i++)
         set.g2[i] = clamp8(set.g2[i], &GP2[i]);
+    for (i = 0; i < NG3; i++)
+        set.g3[i] = clamp8(set.g3[i], &GP3[i]);
     set.last_preset = preset_code(preset_of_code(set.last_preset));   /* (anything else: F1) */
     if (set.oct < -2 || set.oct > 2)
         set.oct = 0;
@@ -420,7 +442,8 @@ static void settings_check(void)
 #define PRESET_V1 40u
 #define PRESET_V2 68u
 #define NSP_V12 28u              /* the parameters a version 1 or 2 preset holds */
-#define SET_VER 2u               /* the settings' record: 2 stores last_preset as a code (1: a plain index) */
+#define SET_VER 3u               /* the settings' record: 3 has OUTPUT in g2's last slot (2: CC OUT there); 2 stores
+                                  * last_preset as a code (1: a plain index) */
 typedef struct {
     uint16_t ver, size;          /* DATA_VER; sizeof the payload that follows */
 } rec_head_t;
@@ -465,6 +488,8 @@ static void data_load(void)                      /* defaults first, then what wa
         if (rec_set.h.ver == 1u)                 /* version 1: 8 factory sounds, the plain index */
             set.last_preset = set.last_preset < 8u ? set.last_preset
                               : set.last_preset < 40u ? (uint8_t)(CODE_USER + set.last_preset - 8u) : 0u;
+        if (rec_set.h.ver < 3u)                  /* g2's last slot was CC OUT (1: on): OUTPUT starts at BOTH */
+            set.g2[G2_OUT] = GP2[G2_OUT].def;
     }
     settings_check();
     for (i = 0; i < NUSER; i++)

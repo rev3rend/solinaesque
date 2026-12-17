@@ -29,7 +29,7 @@ printed buttons; KNOB 1..4 always edit the four parameters of the page on screen
 | ENV | press | ENVELOPE page: attack, decay, sustain, release |
 | LFO | press | LFO page: rate, vibrato depth, PWM depth, delay (fade-in) |
 | FX | press; again; again | FX 1 (ensemble depth, ensemble rate, flanger amount, flanger rate); FX 2 (delay time, feedback, mix, tone); FX 3 (DLY MODE stereo / ping-pong, DLY SYNC free or 1/2 .. 1/16 with dotted and triplet values, REVERB, REV SIZE); then FX 1 again |
-| GLO | press; press again | GLOBAL page: trigger mode (retrig / legato), master tune, MIDI channel, volume; again: GLOBAL 2: VELOCITY, AFTERTOUCH, AT DEPTH, CC OUT |
+| GLO | press; press again | GLOBAL page: trigger mode (retrig / legato), master tune, MIDI channel, volume; again: GLOBAL 2: VELOCITY, AFTERTOUCH, AT DEPTH, OUTPUT (INTERNAL / USB / BOTH) |
 | ARP | tap | Arpeggiator on / off |
 | ARP | hold (≥ 0.5 s) | ARP page: mode (up, down, up-down, random, as played), rate (divisions of the tempo), octaves 1..4, gate |
 | SEQ | press | Hold (latch) on / off: released keys keep sounding until hold is turned off or a new chord is played |
@@ -144,7 +144,7 @@ In the platform store (36 records of 4 KB) under this app's id:
 
 | Record | Contents |
 | --- | --- |
-| Settings | Global page (trigger mode, master tune, MIDI channel, volume), TRS MIDI on/off, the last saved preset (loaded at power-on; record version 2 stores it as a code: factory f, user 64 + u, so the factory count can change; a version 1 record is converted), octave shift, arp settings and tempo, the 8 stored chords |
+| Settings | Global page (trigger mode, master tune, MIDI channel, volume), TRS MIDI on/off, the last saved preset (loaded at power-on; record version 2 stores it as a code: factory f, user 64 + u, so the factory count can change; a version 1 record is converted; version 3: GLOBAL 2's last slot is OUTPUT, CC OUT's before), GLOBAL 2 (velocity, aftertouch, AT depth, OUTPUT), octave shift, arp settings and tempo, the 8 stored chords |
 | User presets 1 | U01..U16 (a preset is every sound parameter of the pages and the ensemble type, plus an 11-character name and the 14-bit parameters' fine parts, room for 32 parameters: 76 bytes; record version 3; versions 1 (40-byte presets) and 2 (68) are read and converted, the parameters they lack at their defaults) |
 | User presets 2 | U17..U32 |
 
@@ -160,7 +160,7 @@ to the defaults. The settings record is written on every SAVE and when the GLOBA
   wheel (CC1) adds vibrato; pitch bend ±2 semitones (all oscillators); CC121 resets bend, mod wheel and pedal; the CC
   map below; MIDI clock, start, stop, continue for the arp (milestone 8). TRS MIDI IN is on by default.
 - **CC map** (every control, 0..127 across its range, on the chosen channel; received, and sent when the panel changes
-  it, with CC OUT on; a CC received is not sent back; the screen and the screen reader follow):
+  it, always (CC OUT, an on / off switch until the USB audio build, is gone); a CC received is not sent back; the screen and the screen reader follow):
 
   | CC | Control | CC | Control | CC | Control | CC | Control |
   | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -193,6 +193,31 @@ to the defaults. The settings record is written on every SAVE and when the GLOBA
 - **USB name:** the FM-1 shows up as "Solinaesque FM-1" (USB product string; manufacturer "Hügelton Instruments",
   VID:PID 1209:0001). It keeps "FM-1" so the installers find it; during an install the loader is "Felucca Update".
   Release builds are named `solinaesque-X.Y.fwsc`.
+- **USB audio:** the FM-1 is also a class-compliant USB audio input (UAC1, Felucca's: isochronous asynchronous, EP 0x84),
+  16-bit at 44.1 kHz only (as Blue Vocoder), **4 channels** (`FELUCCA_UAC_CH`, usb.c: 1-2 the sound, L R; 3-4 with no
+  speaker position; packets of up to 46 frames, 368 B; bcdDevice + 0.80). Channels 3-4 carry **the screen** (`scrout.c`,
+  `docs/SCREEN_STREAM.md`, reference decoder `tools/scrout_decode.py`): a 4-bit copy of the panel (28 800 bytes of pool,
+  kept by lcd_fill / lcd_blit; a pixel is its colour's index among the theme's 16 tokens, blends the nearest) sent as
+  blocks of 7350 samples a channel (6 fps; channel 3 the top half, 4 the bottom): sync, version and half, frame number,
+  rows, the 16-colour palette (RGB565), 7200 words of 4 pixels, a Fletcher-32. Raw: not VOLUME, MASTER or OUTPUT, and
+  never for a speaker (full-scale data). **SCREEN OUT** (GLOBAL 3: GLO a third time; ON / OFF, default OFF; stored,
+  appended to the settings record, so an older record leaves it off): off, channels 3-4 send 0 and the copy is not kept;
+  on, everything is drawn again into it. A save (any flash write) stalls the chip for a moment: the USB stream stops
+  for it (HOME counts the glitches, `USB !n`) and a decoder drops a block or two. On the unit (2026-12-16): 124 frames
+  in a row checked out while pages and knobs changed; the only failures were around a SAVE.
+  Tested on the host: decoded from the stream, every palette-coloured pixel is the panel's; ~1.7 % of the audio ISR. **Safe mode:** HOME held 0.5 s within 3 s of power-on presents the plain
+  USB MIDI device (Felucca 1.0's MIDI build, byte for byte) until power-off, HOME shows MIDI ONLY: the way back if a
+  host does not take the audio function (later, HOME held is the revert, as before). A computer records it over the cable with no
+  driver. The stream is the sound after the effects at VOLUME, **before MASTER** (`snd_usb_tap`, through the same soft knee): the MASTER
+  pot sets the speaker and line out, not the recording. Its Q15 full scale is the stream's 0 dBFS (the codec's is
+  -6 dB). Computed only while a host reads (cost ~0.4 % of the audio ISR); the endpoint is served from TIMER5 nested in
+  the render too (`usb_audio_nested`), so a long render does not leave the host an empty frame. HOME shows `USB` while
+  a host records and `USB !n` after n glitches since the stream started (ring empty or full, a frame the host found
+  empty): the load test's number. **OUTPUT** (GLOBAL 2, KNOB 4; stored with the settings; default BOTH), as Blue
+  Vocoder's: INTERNAL, the speaker and line out only (the host gets silence, the stream keeps running); USB, the stream
+  only (the speaker silent whatever MASTER says); BOTH. It took CC OUT's place: settings record version 3; a version 2
+  record's value in that slot was CC OUT's, so OUTPUT loads as BOTH from it. Tested on the host: the stream is the codec's samples frame for frame at full
+  MASTER, unaffected by MASTER at 0, no glitch over a second with the packet pacing; on the unit: to do.
 - **MIDItoSpeech sidecar** (`docs/synthaccess/Solinaesque.json`, for IDM NYU's synthaccess MIDItoSpeech): what the FM-1
   sends, spoken on a computer; generated from the firmware's tables (`tools/gen_synthaccess.c`) and checked by the
   suite against every value sent. Percentages and linear ranges as numbers with units, named choices as words, the

@@ -145,7 +145,7 @@ static void spk_page(char *d, unsigned max)       /* "envelope page. attack ...,
     static const char *const NAME[NPAGES] = {"strings", "filter", "envelope", "L F O", "effects 1, ensemble and flanger",
                                              "effects 2, delay", "effects 3, delay mode and sync",
                                              "arpeggiator", "global",
-                                             "global 2, MIDI"};
+                                             "global 2, MIDI and output", "global 3, screen out"};
     uint32_t r;
     int8_t *v;
     str_cpy(d, NAME[ui.page], max);

@@ -9,7 +9,9 @@
  * key went up keep sounding through its release (paraphonic: one envelope for all).
  * The registers are band-limited saws (PolyBLEP), blended by SHAPE towards a square and a narrowing pulse (two saws
  * apart); the sum goes through one resonant low-pass (filt_block: cutoff, resonance, envelope amount, key tracking)
- * and then the envelope, then the effects (fx.c: ensemble, flanger, delay; stereo) and VOLUME x MASTER. No LFO yet
+ * and then the envelope, then the effects (fx.c: ensemble, flanger, delay; stereo) and VOLUME x MASTER; the USB audio
+ * stream (usb.c, uac_tap) gets the same sound at VOLUME alone, before MASTER, through the same knee; GLOBAL 2's OUTPUT
+ * routes it (INTERNAL, USB, BOTH: snd_update zeroes the other side's gain). No LFO yet
  * (milestone 4, docs/SPEC.md). Main loop -> ISR: snd
  * (derived numbers, 32-bit stores) and the volatile requests; ISR -> main loop: the published gated set and the
  * sounding count. */
@@ -43,6 +45,7 @@ static struct {
     int32_t dec_coef, rel_coef;  /* decay, release: the share of the distance left per block, Q15 */
     int32_t sus;                 /* sustain level, Q24 */
     int32_t gain;                /* VOLUME x MASTER, Q8 (0 .. 256) */
+    int32_t vgain;               /* VOLUME alone, Q8: the USB audio stream's level (before MASTER); 0: OUTPUT INTERNAL */
     uint32_t legato;             /* trigger mode: 1 LEGATO, 0 RETRIG */
     uint32_t midi_ch;            /* 0: omni, 1..16 */
     uint32_t key_base;           /* the MIDI note of key 0 with the octave shift */
@@ -191,6 +194,9 @@ static struct {
     uint8_t stage, pedal;
     int32_t mix[CTL];
     int32_t fxl[CTL], fxr[CTL];   /* the effects' stereo out */
+#if FELUCCA_UAC
+    int32_t usb[FELUCCA_UAC_CH * CTL];   /* the USB audio stream's block: VOLUME, not MASTER (uac_tap) */
+#endif
     volatile uint8_t hold;       /* main loop -> ISR: HOLD on; off releases the latched notes */
     volatile uint8_t stop_req;   /* main loop -> ISR: forget every note, silence (app_audio_stop) */
     volatile uint8_t midi_off_req;   /* main loop -> ISR: release every MIDI note (the channel changed) */
@@ -500,6 +506,39 @@ static void lfo_block(uint32_t *incm, int32_t *rrm, uint32_t *pw)
     vox.pw_pub = *pw;
 }
 
+static inline int32_t snd_knee(int32_t x)        /* a soft knee, then the ceiling: full chords do not crack */
+{
+    int32_t ax = x < 0 ? -x : x;
+    if (ax > 20000)
+        ax = 20000 + ((ax - 20000) >> 2);
+    ax = ax > 32767 ? 32767 : ax;
+    return x < 0 ? -ax : ax;
+}
+
+#if FELUCCA_UAC
+/* the USB audio stream (usb.c: Felucca's input, the FM-1 as a 16-bit source): the effects' out at VOLUME alone, so
+ * the computer gets the instrument at its set level whatever the MASTER pot does to the speaker and the line out
+ * (as Blue Vocoder, "before MASTER"); the same knee. Its full scale is the stream's 0 dBFS (the codec's is -6 dB) */
+#define USB_C FELUCCA_UAC_CH
+static __attribute__((noinline)) void snd_usb_tap(uint32_t n)
+{
+    const int32_t g = snd.vgain;
+    uint32_t i;
+    for (i = 0; i < n; i++) {
+        int32_t l = vox.fxl[i], r = vox.fxr[i];
+        l = l > 1000000 ? 1000000 : l < -1000000 ? -1000000 : l;
+        r = r > 1000000 ? 1000000 : r < -1000000 ? -1000000 : r;
+        vox.usb[USB_C * i] = snd_knee(l * g >> 8);
+        vox.usb[USB_C * i + 1u] = snd_knee(r * g >> 8);
+    }
+#if USB_C == 4 && FELUCCA_SCROUT
+    so_block(&vox.usb[2], USB_C, n);             /* channels 3-4: the screen (scrout.c), raw: not VOLUME, MASTER or
+                                                  * OUTPUT; never to a speaker (full-scale data) */
+#endif
+    uac_tap(vox.usb, n);
+}
+#endif
+
 static void app_audio(int32_t *out, uint32_t n)
 {
     uint32_t keys = fm1_in.notes, pkt, i, w, any = 0, fresh = 0, input = 0, rendered = 0, cap, pass;
@@ -741,15 +780,14 @@ static void app_audio(int32_t *out, uint32_t n)
     }
     fx_block(vox.mix, vox.fxl, vox.fxr, n);      /* ensemble, flanger, delay: stereo */
     for (i = 0; i < 2u * n; i++) {
-        int32_t x = (i & 1u ? vox.fxr : vox.fxl)[i >> 1], ax;
+        int32_t x = (i & 1u ? vox.fxr : vox.fxl)[i >> 1];
         x = x > 1000000 ? 1000000 : x < -1000000 ? -1000000 : x;
-        x = x * gain >> 8;                       /* VOLUME x MASTER after the effects: their tails follow it */
-        ax = x < 0 ? -x : x;
-        if (ax > 20000)                          /* a soft knee, then the ceiling: full chords do not crack */
-            ax = 20000 + ((ax - 20000) >> 2);
-        ax = ax > 32767 ? 32767 : ax;
-        out[i] = x < 0 ? -ax : ax;
+        out[i] = snd_knee(x * gain >> 8);        /* VOLUME x MASTER after the effects: their tails follow it */
     }
+#if FELUCCA_UAC
+    if (uac.feed)                                /* a host records: the same sound before MASTER (usb.c's ring) */
+        snd_usb_tap(n);
+#endif
 }
 
 static void app_audio_stop(void) { vox.stop_req = 1; }
@@ -806,7 +844,13 @@ static void snd_update(void)
     snd.rel_coef = snd.rel_coef > 32767 ? 32767 : snd.rel_coef < 1 ? 1 : snd.rel_coef;
     snd.sus = (ENV_ONE >> 9) * (cur.p[P_SUS] * 128 + cur.f[P_SUS]) / 25;   /* % x 128: exact at 25, 50, 100 %;
                                                                                * 2^15 x 12 800 fits 31 bits */
-    snd.gain = set.g[G_VOL] * master_q8 / 100;
+    /* GLOBAL 2's OUTPUT (as Blue Vocoder's): INTERNAL, the speaker / line out only (the host gets silence, the stream
+     * kept running); USB, the stream only (the speaker silent, whatever MASTER says); BOTH */
+    snd.gain = set.g2[G2_OUT] == OUT_USB ? 0 : set.g[G_VOL] * master_q8 / 100;
+    snd.vgain = set.g2[G2_OUT] == OUT_INTERNAL ? 0 : set.g[G_VOL] * 256 / 100;
+#if FELUCCA_SCROUT
+    so_set_on((uint32_t)set.g3[G3_SCR]);         /* GLOBAL 3's SCREEN OUT: the screen on USB channels 3-4 */
+#endif
     /* the effects (fx.c): integers only; a rate in mHz is a phase step per block of mHz x 2^32 x CTL / 1000 / FS */
     fxp.ens_type = cur.p[P_ENS];
     fxp.ens_depth = cur.p[P_ENSD] * 128 + cur.f[P_ENSD];     /* the percentages x 128 (14-bit) */

@@ -7,6 +7,8 @@
 
 #define PAL_AMBER 2u             /* tools/gen_ui_palettes.py PALETTES: GREY GREEN AMBER ... */
 #define HOLD_MS 500u             /* a button held this long is a hold (ARP: its page; REC: clear) */
+#define SAFE_WINDOW_MS 3000u     /* HOME pressed within this long after power-on and held (HOLD_MS): the safe mode, the
+                                  * plain USB MIDI device until power-off (usb.c usb_uac_switch; as Blue Vocoder) */
 #define MSG_MS 1200u             /* a message stays on the bottom line this long */
 #define NAME_EDIT 10u            /* the characters of a name SAVE edits (a preset holds up to 11) */
 #define SRC_INIT (NFACT + 1u)    /* ui.save_src: INIT */
@@ -31,6 +33,7 @@ static struct {
     uint8_t set_dirty;           /* the settings changed since they were saved */
     uint32_t last_buttons;
     uint32_t down_ms[NB];        /* when each label went down (holds) */
+    uint32_t boot_ms;            /* fm1_ms at app_init (the safe mode's window) */
     uint8_t held_fired[NB];      /* its hold already acted (no tap on release) */
     char msg[40];
     uint32_t msg_until;
@@ -74,6 +77,10 @@ static const param_t *row_param(uint32_t page, uint32_t row, int8_t **val)
         *val = &set.g2[row];
         return &GP2[row];
     }
+    if (page == PG_GLO3) {                       /* one row so far */
+        *val = row < NG3 ? &set.g3[row] : &none;
+        return row < NG3 ? &GP3[row] : 0;
+    }
     *val = &set.g[(page == PG_GLO ? 0u : 4u) + row];
     return &GP[(page == PG_GLO ? 0u : 4u) + row];
 }
@@ -99,7 +106,8 @@ static void fine_fix(uint32_t i)
 
 static void page_open(uint32_t page)
 {
-    if ((ui.page == PG_GLO || ui.page == PG_ARP || ui.page == PG_MIDI) && page != ui.page && ui.set_dirty) {
+    if ((ui.page == PG_GLO || ui.page == PG_ARP || ui.page == PG_MIDI || ui.page == PG_GLO3) && page != ui.page &&
+        ui.set_dirty) {
         ui.set_dirty = 0;                        /* leaving the settings' pages: keep what changed */
         msg(data_save_settings() ? "SAVE FAILED" : "SETTINGS SAVED");
     }
@@ -211,9 +219,40 @@ static void cpu_text(char *b, unsigned max)
 
 static int chord_on(void) { return set.chord_n[0] >= 2u; }
 
-static void flags_text(char *b, unsigned max)    /* HOME's flags: HOLD ARP (CLK: MIDI clock) CHORD REC */
+#if FELUCCA_UAC
+/* the USB audio stream's glitches since it started (usb.c: ring empty, ring full, a frame the host found empty): the
+ * load test's number, shown after USB on HOME; 0 is a clean stream */
+static uint32_t usb_glitches(void)
+{
+    static uint32_t starts = 0xFFFFFFFFu, base;
+    uint32_t all = uac.underruns + uac.overruns + uac.missed;
+    if (uac.starts != starts) {
+        starts = uac.starts;
+        base = all;
+    }
+    return all - base;
+}
+#endif
+
+static void flags_text(char *b, unsigned max)    /* HOME's flags: USB (a host records) HOLD ARP (CLK: MIDI clock) CHORD REC */
 {
     b[0] = 0;
+#if FELUCCA_UAC
+    if (!usb_uac_on)
+        cat(b, "MIDI ONLY ", max);               /* the safe mode (HOME held at power-on) */
+    else if (uac.alt && uac.flowing) {
+        uint32_t g = usb_glitches();
+        cat(b, "USB ", max);
+        if (g) {                                 /* "USB !12": that many glitches since the stream started */
+            char t[8];
+            fmt_int(t, (int32_t)(g > 999u ? 999u : g));
+            b[str_len(b) - 1u] = 0;
+            cat(b, " !", max);
+            cat(b, t, max);
+            cat(b, " ", max);
+        }
+    }
+#endif
     if (arp.run_pub && !arp.ext_pub)
         cat(b, "PLAY ", max);
     if (ui.hold)
@@ -506,6 +545,11 @@ static void ui_draw(void)
         s[2] = fnv(fnv(fnv(fnv(fnv(note_dots_sig(), (uint32_t)set.oct), set.g[G_TRIG]), ui.hold), ui.arp), m);
         s[2] = fnv(fnv(fnv(fnv(fnv(s[2], ui.recording), (uint32_t)chord_on()), arp.ext_pub), arp.halt_pub), arp.run_pub);
         s[2] = fnv(fnv(fnv(s[2], (uint32_t)cur.p[P_ENS]), cpu_pct5()), vox.cap < MAX_SOUNDING);
+        {   /* the flags as shown (USB and its glitch count among them) */
+            char fb[48];
+            flags_text(fb, sizeof fb);
+            s[2] = fnv_s(s[2], fb);
+        }
         if (all || s[0] != ui.sig[0])
             draw_home_top();
         if (all || s[1] != ui.sig[1])
@@ -718,7 +762,9 @@ static void ui_buttons(void)
             case B_SCL: page_open(PG_FLT); break;
             case B_ENV: page_open(PG_ENV); break;
             case B_LFO: page_open(PG_LFO); break;
-            case B_GLO: page_open(ui.page == PG_GLO ? PG_MIDI : PG_GLO); break;   /* again: GLOBAL 2 (MIDI) */
+            case B_GLO:                          /* again: GLOBAL 2 (MIDI, OUTPUT), again: GLOBAL 3 (SCREEN OUT) */
+                page_open(ui.page == PG_GLO ? PG_MIDI : ui.page == PG_MIDI ? PG_GLO3 : PG_GLO);
+                break;
             case B_FX:
                 page_open(ui.page == PG_FX1 ? PG_FX2 : ui.page == PG_FX2 ? PG_FX3 : PG_FX1);   /* FX 1, 2, 3, and round */
                 break;
@@ -751,6 +797,12 @@ static void ui_buttons(void)
                 page_open(PG_ARP);
             else if (b == B_REC)
                 chord_clear();
+#if FELUCCA_UAC
+            else if (b == B_HOME && ui.down_ms[b] - ui.boot_ms < SAFE_WINDOW_MS && usb_uac_on) {
+                usb_uac_switch(0);               /* the safe mode: no audio function, MIDI (and updates) only */
+                msg("USB: MIDI ONLY (AUDIO OFF)");
+            }
+#endif
             else if (b == B_HOME) {              /* revert: the stored preset again */
                 if (cur_index < NPRESETS) {
                     cur = *preset_at(cur_index);
@@ -866,7 +918,7 @@ static void ui_master(void)                      /* the MASTER pot as the output
 
 static void ui_leds(void)
 {
-    static const uint8_t PAGE_BTN[NPAGES] = {B_EDIT, B_SCL, B_ENV, B_LFO, B_FX, B_FX, B_FX, B_ARP, B_GLO, B_GLO};
+    static const uint8_t PAGE_BTN[NPAGES] = {B_EDIT, B_SCL, B_ENV, B_LFO, B_FX, B_FX, B_FX, B_ARP, B_GLO, B_GLO, B_GLO};
     uint32_t b, k, blink = (fm1_ms / 250u) & 1u, kb = snd.key_base;
     for (b = 0; b < NB; b++) {
         int on = 0;
@@ -891,6 +943,7 @@ static void ui_leds(void)
 static void ui_init(void)
 {
     palette_set(PAL_AMBER);
+    ui.boot_ms = fm1_ms;
     ui.page = PG_HOME;
     ui.drawn_page = 0xFF;
 }
@@ -1030,13 +1083,12 @@ static void cc_take(void)
         snd_update();
 }
 
-/* what the panel changed, sent (CC OUT on): a knob's CC; a whole new sound: its Program Change only */
+/* what the panel changed, always sent: a knob's CC; a whole new sound: its Program Change only */
 static void cc_out(void)
 {
     uint32_t k, ch = seqp.out_ch & 15u;
-    int send = set.g2[G2_CCOUT] != 0;
     if (!ccs.ready || snd_epoch != ccs.epoch) {  /* boot, or a whole new sound: take it as it is */
-        if (ccs.ready && send && cur_index < NPRESETS && cur_index != ccs.index)
+        if (ccs.ready && cur_index < NPRESETS && cur_index != ccs.index)
             ccq_push(0xC0u | ch, cur_index, 0);
         for (k = 0; k < NCC; k++)
             ccs.out[k] = (int8_t)cc_get(k);
@@ -1053,21 +1105,19 @@ static void cc_out(void)
             ccs.out[k] = (int8_t)v;
             continue;
         }
-        if (v != ccs.out[k] && (!send || !ccq_push(0xB0u | ch, CC_NUM[k], (uint32_t)v)))
+        if (v != ccs.out[k] && !ccq_push(0xB0u | ch, CC_NUM[k], (uint32_t)v))
             ccs.out[k] = (int8_t)v;              /* (queue full: sent on a later frame) */
     }
     for (k = 0; k < NHIRES; k++) {               /* NRPN 0:<CC number>, 14-bit data entry: 99 98 6 38 */
         uint32_t v = hr_get(k);
         if (v == ccs.out14[k])
             continue;
-        if (send) {
-            if (CCQ - (ccq.w - ccq.r) < 4u)      /* (all four or none: the rest on a later frame) */
-                break;
-            ccq_push(0xB0u | ch, 99, 0);
-            ccq_push(0xB0u | ch, 98, CC_NUM_OF(HIRES[k]));
-            ccq_push(0xB0u | ch, 6, v >> 7);
-            ccq_push(0xB0u | ch, 38, v & 127u);
-        }
+        if (CCQ - (ccq.w - ccq.r) < 4u)          /* (all four or none: the rest on a later frame) */
+            break;
+        ccq_push(0xB0u | ch, 99, 0);
+        ccq_push(0xB0u | ch, 98, CC_NUM_OF(HIRES[k]));
+        ccq_push(0xB0u | ch, 6, v >> 7);
+        ccq_push(0xB0u | ch, 38, v & 127u);
         ccs.out14[k] = (uint16_t)v;
     }
 }
