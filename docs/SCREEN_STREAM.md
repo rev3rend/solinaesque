@@ -2,7 +2,8 @@
 
 Solinaesque sends a copy of its 240 × 240 screen on **channels 3 and 4** of its USB audio input (4 channels, 16-bit,
 44.1 kHz; channels 1–2 are the sound). A computer that records those two channels can redraw the screen. The firmware
-side is `firmware/src/scrout.c`; a reference decoder is `tools/scrout_decode.py`.
+side is `firmware/src/scrout.c`; a reference decoder is `tools/scrout_decode.py`. In Max: `fm1.screen~` from
+[fm1screen](https://github.com/rev3rend/fm1screen) outputs the screen as a Jitter matrix.
 
 > **Never send channels 3–4 to a speaker or headphones.** They are data: close to white noise at full scale.
 

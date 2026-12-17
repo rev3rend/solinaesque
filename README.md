@@ -2,7 +2,7 @@
 
 A paraphonic divide-down string machine with 16'/8'/4' registers, a shared filter and envelope, ensemble chorus, flanger, delay, arpeggiator and chord memory.
 
-Custom firmware for the **M-VAVE FM-1** pocket synthesizer, version 1.2 ([release](https://github.com/rev3rend/solinaesque/releases/latest)). Every feature of the spec is built,
+Custom firmware for the **M-VAVE FM-1** pocket synthesizer, version 1.3 ([release](https://github.com/rev3rend/solinaesque/releases/latest)). Every feature of the spec is built,
 tested on the host and in the browser emulator, and running on a real FM-1 (peak audio load ~45 % with chord
 memory, the arp and every effect). The full description: [docs/SPEC.md](docs/SPEC.md).
 
@@ -24,6 +24,11 @@ Edge, the FM-1 on a USB data cable) puts the latest release on it, and can retur
 - **MIDI:** notes, pedal, bend, mod wheel, velocity and (poly) aftertouch, a CC for every control and Program Change
   in over USB and TRS; the keys, the arp, every knob's CC and preset changes out over USB; presets as SysEx
   (`tools/solinaesque_presets.py backup presets.json` saves the 32 user slots, `restore` puts them back).
+- **USB audio:** the FM-1 is also a 4-channel USB audio input. Channels 1–2 are the sound, taken before MASTER;
+  GLOBAL 2's OUTPUT sends it to the speaker, USB or both. With GLOBAL 3's SCREEN OUT on, channels 3–4 carry the screen
+  ([docs/SCREEN_STREAM.md](docs/SCREEN_STREAM.md)): [fm1screen](https://github.com/rev3rend/fm1screen)'s
+  `fm1.screen~` shows it in Max. Holding HOME in the first 3 s after power-on makes it a plain MIDI device for that
+  session (MIDI ONLY).
 - **MIDItoSpeech:** `docs/synthaccess/Solinaesque.json` lets IDM NYU's
   [synthaccess MIDItoSpeech](https://github.com/IDMNYU/synthaccess/tree/main/MIDItoSpeech) speak what the FM-1 sends
   (see `docs/synthaccess/README.md`).
