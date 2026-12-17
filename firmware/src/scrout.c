@@ -9,8 +9,9 @@
  *   SO_PAL_UX     the theme's 16 tokens (gfx.c ux: bg, surf, text, theme, accent, mid, dim, line, sel, tint, ink, rec,
  *                 raise, key, lane, grid), for a firmware that draws with them
  *   SO_PAL_GREYS  16 even greys, black to white (0x00, 0x11 .. 0xFF a channel), for one that draws in greys of its own
- *                 (Looching's NeXT greys 0, 85, 170, 255 are four of them) 240 x 240 / 2 = 28 800 bytes in the pool, rows of 120 bytes,
- * the left pixel in the high nibble.
+ *                 (Looching's NeXT greys 0, 85, 170, 255 are four of them)
+ * 240 x 240 / 2 = 28 800 bytes in the pool (or in RAM, FELUCCA_SCROUT_RAM: a firmware whose pool is full), rows of
+ * 120 bytes, the left pixel in the high nibble.
  *
  * The stream, per channel, blocks of SO_BLOCK = 7350 samples (44 100 / 6: 6 frames a second at the codec's ~44 117.6
  * Hz), channel 3 the top half (rows 0..119), channel 4 the bottom (120..239); words as 16-bit sample bit patterns:
@@ -32,7 +33,11 @@
 #define SO_ROW_B 120u            /* bytes a row in the copy */
 #define SO_HALF_B (120u * SO_ROW_B)
 
-static uint8_t so_fb[240u * SO_ROW_B] __attribute__((section(".pool")));   /* zero: every pixel token 0 (BG) */
+#if FELUCCA_SCROUT_RAM
+static uint8_t so_fb[240u * SO_ROW_B];                                      /* (.bss) zero: every pixel index 0 */
+#else
+static uint8_t so_fb[240u * SO_ROW_B] __attribute__((section(".pool")));   /* zero: every pixel index 0 */
+#endif
 static volatile uint8_t so_on;   /* the copy kept and the stream sent (the app's setting, off at power-on until it is
                                   * read; so_set_on(1) redraws everything into the copy) */
 static struct {
