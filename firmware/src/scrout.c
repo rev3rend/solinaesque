@@ -4,9 +4,12 @@
  * on the USB audio input's channels 3 and 4 (FELUCCA_UAC_CH 4) by the audio ISR, so a computer can draw the FM-1's
  * screen from the recording (docs/SCREEN_STREAM.md: the format, and a decoder's steps).
  *
- * The copy: one nibble a pixel, the index of the panel colour in the theme's 16 tokens (gfx.c ux: bg, surf, text, theme,
- * accent, mid, dim, line, sel, tint, ink, rec, raise, key, lane, grid); a colour that is none of them (the blends of
- * anti-aliased text and corners) takes the nearest token. 240 x 240 / 2 = 28 800 bytes in the pool, rows of 120 bytes,
+ * The copy: one nibble a pixel, the index of the panel colour in a palette of 16; a colour that is none of them (the
+ * blends of anti-aliased text and corners) takes the nearest. The palette (FELUCCA_SCROUT_PAL, firmware.c):
+ *   SO_PAL_UX     the theme's 16 tokens (gfx.c ux: bg, surf, text, theme, accent, mid, dim, line, sel, tint, ink, rec,
+ *                 raise, key, lane, grid), for a firmware that draws with them
+ *   SO_PAL_GREYS  16 even greys, black to white (0x00, 0x11 .. 0xFF a channel), for one that draws in greys of its own
+ *                 (Looching's NeXT greys 0, 85, 170, 255 are four of them) 240 x 240 / 2 = 28 800 bytes in the pool, rows of 120 bytes,
  * the left pixel in the high nibble.
  *
  * The stream, per channel, blocks of SO_BLOCK = 7350 samples (44 100 / 6: 6 frames a second at the codec's ~44 117.6
@@ -15,7 +18,7 @@
  *   4           version 1 << 8 | half (0, 1)
  *   5           frame number (both halves of a frame the same)
  *   6, 7        first row (0, 120), rows (120)
- *   8..23       the palette: the 16 tokens, RGB565
+ *   8..23       the palette: 16 colours, RGB565
  *   24..7223    the pixels: 120 rows x 60 words, 4 pixels a word, the leftmost in the top nibble
  *   7224, 7225  Fletcher-32 over words 4..7223: sum1, sum2 (mod 65535)
  *   7226..7349  0
@@ -38,11 +41,18 @@ static struct {
     uint32_t s1[2], s2[2];       /* Fletcher sums, per half (folded below 2^17 each block) */
     uint16_t last_c;             /* the colour the cache holds, and its token */
     uint8_t last_i, cache_ok;
-    uint32_t gen;                /* ux.gen the cache is for */
+    uint32_t gen;                /* SO_PAL_GEN the cache is for */
 } so;
 
 static const uint16_t SO_SYNC[4] = {0x464Du, 0x3120u, 0x5343u, 0x524Eu};
 
+#define SO_PAL_UX 0
+#define SO_PAL_GREYS 1
+#ifndef FELUCCA_SCROUT_PAL
+#define FELUCCA_SCROUT_PAL SO_PAL_UX
+#endif
+
+#if FELUCCA_SCROUT_PAL == SO_PAL_UX
 static uint16_t so_token(uint32_t i)            /* the palette: gfx.c's ux, in its field order */
 {
     const uint16_t *t = &ux.bg;                 /* bg, surf, text, theme, accent, mid, dim, line, sel, tint, ink, rec,
@@ -51,11 +61,22 @@ static uint16_t so_token(uint32_t i)            /* the palette: gfx.c's ux, in i
 }
 typedef char so_ux_tokens_ok[__builtin_offsetof(__typeof__(ux), grid) - __builtin_offsetof(__typeof__(ux), bg) ==
                                      15u * sizeof(uint16_t) ? 1 : -1];
+#define SO_PAL_GEN ux.gen                       /* (a theme change: the cache is stale) */
+#elif FELUCCA_SCROUT_PAL == SO_PAL_GREYS
+static uint16_t so_token(uint32_t i)            /* grey i x 17 (0..255) as RGB565 */
+{
+    uint32_t v = (i & 15u) * 17u;
+    return (uint16_t)((v >> 3) << 11 | (v >> 2) << 5 | v >> 3);
+}
+#define SO_PAL_GEN 0u
+#else
+#error "FELUCCA_SCROUT_PAL: SO_PAL_UX or SO_PAL_GREYS"
+#endif
 
 static uint32_t so_index(uint16_t c)            /* main loop: a panel colour -> its token (exact, else the nearest) */
 {
     uint32_t i, best = 0, bd = 0xFFFFFFFFu;
-    if (so.cache_ok && so.gen == ux.gen && c == so.last_c)
+    if (so.cache_ok && so.gen == SO_PAL_GEN && c == so.last_c)
         return so.last_i;
     for (i = 0; i < 16u; i++) {
         uint16_t t = so_token(i);
@@ -76,7 +97,7 @@ static uint32_t so_index(uint16_t c)            /* main loop: a panel colour -> 
     }
     so.last_c = c;
     so.last_i = (uint8_t)best;
-    so.gen = ux.gen;
+    so.gen = SO_PAL_GEN;
     so.cache_ok = 1;
     return best;
 }
