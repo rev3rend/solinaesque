@@ -66,6 +66,23 @@ tools/        build, package, install, font generators
 .claude/      Claude Code skills: fm1-platform (rules, budgets, tests, safety), graphify (code graph)
 ```
 
+## Screens
+
+Simulated screenshots, drawn by the host tests from the firmware's own drawing code (`tests/run_tests.sh`, at 2x the display's 240 x 240).
+
+![HOME: the three registers and the cutoff, STRINGS: 16', 8', 4' and the shape, FILTER with resonance, ENVELOPE, FX 1: ensemble and flanger, The arpeggiator playing](docs/images/overview.png)
+
+<p>
+<img src="docs/images/lfo.png" width="240" alt="LFO" title="LFO">
+<img src="docs/images/fx2.png" width="240" alt="FX 2: delay" title="FX 2: delay">
+<img src="docs/images/fx3.png" width="240" alt="FX 3: delay mode, reverb" title="FX 3: delay mode, reverb">
+<img src="docs/images/arp_page.png" width="240" alt="ARP" title="ARP">
+<img src="docs/images/global.png" width="240" alt="GLOBAL" title="GLOBAL">
+<img src="docs/images/global2.png" width="240" alt="GLOBAL 2: velocity, aftertouch, OUTPUT" title="GLOBAL 2: velocity, aftertouch, OUTPUT">
+<img src="docs/images/global3.png" width="240" alt="GLOBAL 3: SCREEN OUT" title="GLOBAL 3: SCREEN OUT">
+<img src="docs/images/saved.png" width="240" alt="A sound saved" title="A sound saved">
+</p>
+
 ## Build, test, try
 
 ```sh
