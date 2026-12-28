@@ -1,5 +1,7 @@
 # Solinaesque
 
+![Overview Page](./docs/images/overview.png)
+
 A paraphonic divide-down string machine with 16'/8'/4' registers, a shared filter and envelope, ensemble chorus, flanger, delay, arpeggiator and chord memory.
 
 Custom firmware for the **M-VAVE FM-1** pocket synthesizer, version 1.3 ([release](https://github.com/rev3rend/solinaesque/releases/latest)). Every feature of the spec is built,
